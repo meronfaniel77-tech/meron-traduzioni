@@ -2,7 +2,7 @@ name: MerON - Traduzioni 114
 on:
   workflow_dispatch:
   schedule:
-    - cron: '37 * * * *'
+    - cron: '17,47 * * * *'
 permissions:
   contents: write
 concurrency:
@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: main
       - name: Completa solo le frasi mancanti
@@ -36,7 +36,7 @@ jobs:
               raise SystemExit('Manifesto diverso dalla V3.1')
           for c,d in data.items():
               if not all(a in keys and valid(a,b) for a,b in d.items()):raise SystemExit('Dati non validi '+c)
-          if data['it']!={a:a for a in keys} or sum(len(d)==341 for d in data.values())<13:raise SystemExit('Base incompleta')
+          if data['it']!={a:a for a in keys} or sum(len(d)==341 for d in data.values())<20:raise SystemExit('Base incompleta')
           def ready(c):
               return len(data[c])==341 and (c=='it' or sum(a==b for a,b in data[c].items())<171)
           class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -46,7 +46,12 @@ jobs:
               body=dict(model='openai/gpt-oss-120b',reasoning_effort='low',max_completion_tokens=4096,response_format={'type':'json_object'},messages=[dict(role='system',content=prompt),dict(role='user',content=enc(dict(enumerate(batch))).decode())])
               req=urllib.request.Request('https://api.groq.com/openai/v1/chat/completions',enc(body),{'Content-Type':'application/json','Authorization':'Bearer '+os.environ['GROQ_API_KEY'],'User-Agent':'MerON-UI/1.0'})
               with urllib.request.build_opener(NoRedirect).open(req,timeout=45) as r:
-                  return json.loads(json.load(r)['choices'][0]['message']['content'])
+                  answer=json.load(r)
+                  used=answer.get('usage',{}).get('total_tokens')
+                  if type(used)==int and used>0: history[-1][1]=used
+                  return json.loads(answer['choices'][0]['message']['content'])
+          history=[v for v in s.get('calls_v2',[]) if v[0]>time.time()-86400]
+          limit=False
           error=''
           status='In corso'
           initial=sum(map(len,data.values()))
@@ -55,13 +60,19 @@ jobs:
               elif s.get('retry',0)>time.time():status='Attesa quota fino a '+time.strftime('%F %T UTC',time.gmtime(s['retry']))
               else:
                   s.pop('retry',None)
-                  size=32
-                  for i in range(5):
+                  size=50
+                  for i in range(4):
                       pending=[c for c in names if len(data[c])<341]
                       if not pending:break
                       c=pending[0]
                       batch=[a for a in keys if a not in data[c]][:size]
-                      if i:time.sleep(22)
+                      if len(history)>=72 or sum(v[1] for v in history)+8000>140000:
+                          status='Pausa per conservare quota per MerON AI. Ripresa automatica.'
+                          limit=True
+                          break
+                      if i:time.sleep(35)
+                      history.append([int(time.time()),8000])
+                      s['calls_v2']=history
                       try:result=ask(c,batch)
                       except urllib.error.HTTPError as e:
                           if e.code==429:
@@ -83,9 +94,9 @@ jobs:
                           b=result.get(str(j)) if isinstance(result,dict) else None
                           if valid(a,b) and not re.search(r'gsk_|ghp_|github_pat_',b):data[c].setdefault(a,b.strip())
                       if before==len(data[c]):size=max(1,size//2)
-                      else:size=32
+                      else:size=50
                       print(c,len(data[c]),'/ 341')
-                  if pending and initial==sum(map(len,data.values())) and not s.get('retry') and not error:
+                  if pending and not limit and initial==sum(map(len,data.values())) and not s.get('retry') and not error:
                       error='Nessuna nuova frase valida per '+c+'. Controllare il modello.'
           finally:
               p.write_bytes(enc(s))
@@ -98,6 +109,8 @@ jobs:
               blocked=[c for c in names if len(data[c])==341 and not ready(c)]
               if blocked:error='Troppe frasi invariate da controllare in '+', '.join(blocked)
               msg=f'### MerON · {total}/114 dizionari completi\n\nNuove frasi salvate in locale nel job: {sum(map(len,data.values()))-initial}. {error or status}'
+              msg+='\n\nFrasi totali: '+str(sum(map(len,data.values())))+' / 38874. Richieste V2 nelle ultime 24 ore: '+str(len(history))+' / 72.'
+              msg+='\n\n'+', '.join(c+' '+str(len(d))+'/341' for c,d in data.items() if 0<len(d)<341)
               print(msg)
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:print(msg,file=f)
           if error:raise SystemExit(error)
